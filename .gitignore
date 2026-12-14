@@ -1,0 +1,19 @@
+# Local secrets and keys (NEVER commit)
+secrets.md
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+oci_api_key*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# OS
+.DS_Store
