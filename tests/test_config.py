@@ -55,6 +55,14 @@ def test_load_config_rejects_missing_subnet_and_source_instance():
         load_config_from_env(env)
 
 
+def test_load_config_rejects_instance_ocid_in_subnet_id():
+    env = _base_env()
+    env["OCI_SUBNET_ID"] = "ocid1.instance.oc1.ap-mumbai-1.example"
+
+    with pytest.raises(ConfigError, match="OCI_SOURCE_INSTANCE_ID"):
+        load_config_from_env(env)
+
+
 def test_load_config_rejects_ssh_fingerprint_instead_of_public_key():
     env = _base_env()
     env["OCI_SSH_PUBLIC_KEY"] = "SHA256:bw1VPwvmJMDiI0CDs8kXJ8laDRCVYTS5fLrUSWgfm3s"

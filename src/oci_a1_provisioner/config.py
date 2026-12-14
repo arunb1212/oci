@@ -111,6 +111,11 @@ def load_config_from_env(environ: Mapping[str, str] | None = None) -> Provisione
         raise ConfigError("Provide either OCI_KEY_CONTENT or OCI_KEY_FILE")
 
     subnet_id = _get_str(env, "OCI_SUBNET_ID")
+    if subnet_id and subnet_id.startswith("ocid1.instance."):
+        raise ConfigError(
+            "OCI_SUBNET_ID starts with 'ocid1.instance.' (an instance OCID). "
+            "Move it to OCI_SOURCE_INSTANCE_ID or set OCI_SUBNET_ID to your 'ocid1.subnet...' OCID."
+        )
     source_instance_id = _get_str(env, "OCI_SOURCE_INSTANCE_ID")
     if not subnet_id and not source_instance_id:
         raise ConfigError("Provide either OCI_SUBNET_ID or OCI_SOURCE_INSTANCE_ID")
