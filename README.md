@@ -6,7 +6,7 @@ Automated Python + GitHub Actions provisioner for Oracle Cloud Infrastructure `V
 
 - Reuses your existing VCN/subnet (either via `OCI_SUBNET_ID`, or resolved automatically from your existing instance via `OCI_SOURCE_INSTANCE_ID`).
 - Checks for an already-running or provisioning `VM.Standard.A1.Flex` (or matching `OCI_DISPLAY_NAME`) before launching so it stays idempotent and ignores your existing `VM.Standard.E2.1.Micro`.
-- Retries every ~45s (with jitter) for up to 7 minutes per scheduled GitHub Actions run (`*/10 * * * *`), backing off on `429 TooManyRequests` and failing fast on bad credentials/config.
+- Retries every ~45s (with jitter) for up to 7 minutes per scheduled GitHub Actions run (`3,13,23,33,43,53 * * * *`), backing off on `429 TooManyRequests` and failing fast on bad credentials/config.
 - Exits `0` when capacity is still unavailable so scheduled runs don't spam workflow failure emails.
 - Opens a GitHub Issue with the instance OCID and IP addresses once provisioned, then automatically disables the workflow.
 
