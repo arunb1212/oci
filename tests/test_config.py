@@ -116,3 +116,30 @@ def test_build_oci_config_uses_key_content_or_key_file(tmp_path: Path):
     sdk_cfg_file = build_oci_config(cfg_file)
     assert sdk_cfg_file["key_file"] == str(key_path)
     assert "key_content" not in sdk_cfg_file
+
+
+def test_load_config_size_ladder_defaults_to_none():
+    cfg = load_config_from_env(_base_env())
+    assert cfg.size_ladder is None
+    assert cfg.ocpus == 1.0 and cfg.memory_in_gbs == 6.0
+
+
+def test_load_config_parses_size_ladder_and_prefers_first_entry():
+    env = _base_env()
+    env["OCI_SIZE_LADDER"] = "2x12, 1x6,1x4"
+    env["OCI_OCPUS"] = "4"
+    env["OCI_MEMORY_GB"] = "24"
+
+    cfg = load_config_from_env(env)
+    assert cfg.size_ladder == ((2.0, 12.0), (1.0, 6.0), (1.0, 4.0))
+    # The ladder's first entry wins over OCI_OCPUS / OCI_MEMORY_GB.
+    assert cfg.ocpus == 2.0
+    assert cfg.memory_in_gbs == 12.0
+
+
+def test_load_config_rejects_malformed_size_ladder():
+    env = _base_env()
+    env["OCI_SIZE_LADDER"] = "1x6,banana"
+
+    with pytest.raises(ConfigError, match="OCI_SIZE_LADDER"):
+        load_config_from_env(env)

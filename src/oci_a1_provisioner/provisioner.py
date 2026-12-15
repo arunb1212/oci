@@ -208,6 +208,12 @@ class OciProvisioner:
                 self._sleep(self._ip_poll_interval)
         return None, None
 
+    def _size_ladder(self) -> tuple[tuple[float, float], ...]:
+        """Return the ordered (ocpus, memory_gb) sizes to try, falling back to a single size."""
+        if self.cfg.size_ladder:
+            return tuple(self.cfg.size_ladder)
+        return ((self.cfg.ocpus, self.cfg.memory_in_gbs),)
+
     def _build_launch_details(
         self,
         *,
@@ -215,6 +221,8 @@ class OciProvisioner:
         subnet_id: str,
         availability_domain: str,
         image_id: str,
+        ocpus: float | None = None,
+        memory_in_gbs: float | None = None,
     ) -> core_models.LaunchInstanceDetails:
         return core_models.LaunchInstanceDetails(
             compartment_id=compartment_id,
@@ -222,8 +230,8 @@ class OciProvisioner:
             display_name=self.cfg.display_name,
             shape=self.cfg.shape,
             shape_config=core_models.LaunchInstanceShapeConfigDetails(
-                ocpus=self.cfg.ocpus,
-                memory_in_gbs=self.cfg.memory_in_gbs,
+                ocpus=self.cfg.ocpus if ocpus is None else ocpus,
+                memory_in_gbs=self.cfg.memory_in_gbs if memory_in_gbs is None else memory_in_gbs,
             ),
             create_vnic_details=core_models.CreateVnicDetails(
                 subnet_id=subnet_id,
@@ -264,6 +272,16 @@ class OciProvisioner:
         availability_domains = self.list_availability_domains()
         image_id = self.resolve_image_id(compartment_id)
 
+        sizes = self._size_ladder()
+        # Rotate across every (availability domain, size) pair so small requests are not
+        # starved by a size that never has capacity.
+        targets = [(ad, ocpus, memory) for ocpus, memory in sizes for ad in availability_domains]
+        if len(sizes) > 1:
+            logger.info(
+                "Size ladder: %s",
+                ", ".join(f"{ocpus:g} OCPU/{memory:g} GB" for ocpus, memory in sizes),
+            )
+
         start = self._monotonic()
         attempts = 0
         rate_limit_streak = 0
@@ -275,20 +293,22 @@ class OciProvisioner:
             if attempts > 0 and elapsed >= self.cfg.max_run_seconds:
                 break
 
-            ad = availability_domains[attempts % len(availability_domains)]
+            ad, target_ocpus, target_memory = targets[attempts % len(targets)]
             attempts += 1
             details = self._build_launch_details(
                 compartment_id=compartment_id,
                 subnet_id=subnet_id,
                 availability_domain=ad,
                 image_id=image_id,
+                ocpus=target_ocpus,
+                memory_in_gbs=target_memory,
             )
             logger.info(
                 "Attempt %d: launching %s (%g OCPU, %g GB) in %s...",
                 attempts,
                 self.cfg.shape,
-                self.cfg.ocpus,
-                self.cfg.memory_in_gbs,
+                target_ocpus,
+                target_memory,
                 ad,
             )
 
@@ -331,8 +351,12 @@ class OciProvisioner:
                 message=f"Provisioned {self.cfg.shape} in {ad} after {attempts} attempt(s).",
             )
 
+        size_desc = ", ".join(f"{ocpus:g} OCPU/{memory:g} GB" for ocpus, memory in sizes)
         return ProvisionResult(
             status="capacity_exhausted",
             attempts=attempts,
-            message=f"No {self.cfg.shape} capacity in {self.cfg.region} after {attempts} attempt(s).",
+            message=(
+                f"No {self.cfg.shape} capacity in {self.cfg.region} for [{size_desc}] "
+                f"after {attempts} attempt(s)."
+            ),
         )

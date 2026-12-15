@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -38,6 +39,7 @@ class ProvisionerConfig:
     retry_interval_seconds: int = 45
     max_run_seconds: int = 420
     max_attempts: int | None = None
+    size_ladder: tuple[tuple[float, float], ...] | None = None
 
 
 def _get_str(env: Mapping[str, str], key: str, default: str | None = None) -> str | None:
@@ -88,6 +90,39 @@ def _parse_number(
     return value
 
 
+_SIZE_SPEC_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*[xX:/]\s*(\d+(?:\.\d+)?)$")
+
+
+def _parse_size_ladder(env: Mapping[str, str]) -> tuple[tuple[float, float], ...] | None:
+    """Parse `OCI_SIZE_LADDER` (e.g. '1x6,1x4') into an ordered (ocpus, memory_gb) ladder."""
+    raw = _get_str(env, "OCI_SIZE_LADDER")
+    if raw is None:
+        return None
+
+    specs: list[tuple[float, float]] = []
+    for chunk in raw.split(","):
+        entry = chunk.strip()
+        if not entry:
+            continue
+        match = _SIZE_SPEC_RE.match(entry)
+        if match is None:
+            raise ConfigError(
+                f"Invalid OCI_SIZE_LADDER entry '{entry}': expected '<ocpus>x<memory_gb>' (e.g. '1x6,1x4')"
+            )
+        ocpus = float(match.group(1))
+        memory_in_gbs = float(match.group(2))
+        if ocpus < 0.1:
+            raise ConfigError(f"OCI_SIZE_LADDER entry '{entry}': OCPUs must be >= 0.1")
+        if memory_in_gbs < 1:
+            raise ConfigError(f"OCI_SIZE_LADDER entry '{entry}': memory must be >= 1 GB")
+        if (ocpus, memory_in_gbs) not in specs:
+            specs.append((ocpus, memory_in_gbs))
+
+    if not specs:
+        raise ConfigError("OCI_SIZE_LADDER must contain at least one '<ocpus>x<memory_gb>' entry")
+    return tuple(specs)
+
+
 def _normalize_key_content(raw: str) -> str:
     normalized = raw.strip()
     if "\\n" in normalized and "\n" not in normalized:
@@ -127,6 +162,13 @@ def load_config_from_env(environ: Mapping[str, str] | None = None) -> Provisione
         )
 
     max_attempts = _parse_number(env, "MAX_ATTEMPTS", None, as_int=True, minimum=1)
+    ocpus = _parse_number(env, "OCI_OCPUS", 1.0, as_int=False, minimum=0.1)
+    memory_in_gbs = _parse_number(env, "OCI_MEMORY_GB", 6.0, as_int=False, minimum=1.0)
+
+    size_ladder = _parse_size_ladder(env)
+    if size_ladder is not None:
+        # The ladder takes precedence; the first entry is the preferred size.
+        ocpus, memory_in_gbs = size_ladder[0]
 
     return ProvisionerConfig(
         user_ocid=user_ocid,
@@ -142,8 +184,8 @@ def load_config_from_env(environ: Mapping[str, str] | None = None) -> Provisione
         ssh_public_key=ssh_public_key,
         display_name=_get_str(env, "OCI_DISPLAY_NAME", "oci-arm-mumbai") or "oci-arm-mumbai",
         shape=_get_str(env, "OCI_SHAPE", "VM.Standard.A1.Flex") or "VM.Standard.A1.Flex",
-        ocpus=_parse_number(env, "OCI_OCPUS", 1.0, as_int=False, minimum=0.1),
-        memory_in_gbs=_parse_number(env, "OCI_MEMORY_GB", 6.0, as_int=False, minimum=1.0),
+        ocpus=ocpus,
+        memory_in_gbs=memory_in_gbs,
         boot_volume_size_in_gbs=_parse_number(env, "OCI_BOOT_VOLUME_GB", 50, as_int=True, minimum=50),
         assign_public_ip=_parse_bool(env, "OCI_ASSIGN_PUBLIC_IP", True),
         operating_system=_get_str(env, "OCI_OS", "Canonical Ubuntu") or "Canonical Ubuntu",
@@ -152,6 +194,7 @@ def load_config_from_env(environ: Mapping[str, str] | None = None) -> Provisione
         retry_interval_seconds=_parse_number(env, "RETRY_INTERVAL_SECONDS", 45, as_int=True, minimum=5),
         max_run_seconds=_parse_number(env, "MAX_RUN_SECONDS", 420, as_int=True, minimum=0),
         max_attempts=max_attempts,
+        size_ladder=size_ladder,
     )
 
 

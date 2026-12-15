@@ -46,6 +46,14 @@ def _write_github_output(path_str: str | None, result: ProvisionResult) -> None:
         fh.writelines(lines)
 
 
+def _annotation(level: str, title: str, message: str) -> None:
+    """Emit a GitHub Actions annotation so "nothing happened" is never silently green."""
+    escaped = (
+        message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").strip()
+    )
+    print(f"::{level} title={title}::{escaped}")
+
+
 def _write_github_summary(path_str: str | None, result: ProvisionResult) -> None:
     if not path_str:
         return
@@ -67,6 +75,13 @@ def _write_github_summary(path_str: str | None, result: ProvisionResult) -> None
         f"| Private IP | `{result.private_ip or '-'}` |",
         "",
     ]
+    if result.provisioned:
+        rows.append("The workflow will now open an issue with the details and disable itself.")
+    else:
+        rows.append(
+            "**No instance was created in this run** (capacity unavailable). "
+            "The next scheduled run retries automatically."
+        )
     with Path(path_str).open("a", encoding="utf-8") as fh:
         fh.write("\n".join(rows))
 
@@ -92,11 +107,17 @@ def main(
         result = provisioner.run()
     except (ConfigError, ProvisionerError, oci.exceptions.InvalidConfig) as err:
         logger.error("%s", err)
+        _annotation("error", "OCI A1.Flex provisioner failed", str(err))
         return 1
 
     logger.info("%s", result.message)
     if result.public_ip:
         logger.info("Public IP: %s (SSH: ssh ubuntu@%s)", result.public_ip, result.public_ip)
+
+    if result.provisioned:
+        _annotation("notice", "OCI A1.Flex provisioned", result.message)
+    else:
+        _annotation("warning", f"OCI A1.Flex not provisioned ({result.status})", result.message)
 
     _write_github_output(env.get("GITHUB_OUTPUT"), result)
     _write_github_summary(env.get("GITHUB_STEP_SUMMARY"), result)

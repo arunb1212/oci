@@ -362,3 +362,33 @@ def test_fails_fast_on_limit_exceeded_or_auth_error():
     with pytest.raises(ProvisionerError, match="LimitExceeded"):
         prov.run()
     assert len(compute.launch_calls) == 1
+
+
+def test_size_ladder_rotates_across_domains_and_fallback_sizes():
+    capacity_error = _service_error(500, "InternalError", "Out of host capacity.")
+    compute = FakeComputeClient(launch_outcomes=[capacity_error] * 4)
+    prov = OciProvisioner(
+        _make_cfg(max_attempts=4, size_ladder=((1.0, 6.0), (1.0, 4.0))),
+        identity_client=FakeIdentityClient(ads=["AD-1", "AD-2"]),
+        compute_client=compute,
+        vnet_client=FakeVnetClient(),
+        sleep_fn=lambda _: None,
+        monotonic_fn=lambda: 0.0,
+        rand_uniform_fn=lambda a, b: 1.0,
+    )
+
+    result = prov.run()
+
+    assert result.status == "capacity_exhausted"
+    assert result.attempts == 4
+    assert [
+        (c.availability_domain, c.shape_config.ocpus, c.shape_config.memory_in_gbs)
+        for c in compute.launch_calls
+    ] == [
+        ("AD-1", 1.0, 6.0),
+        ("AD-2", 1.0, 6.0),
+        ("AD-1", 1.0, 4.0),
+        ("AD-2", 1.0, 4.0),
+    ]
+    assert "1 OCPU/6 GB" in result.message
+    assert "1 OCPU/4 GB" in result.message

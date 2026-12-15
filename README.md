@@ -6,7 +6,9 @@ Automated Python + GitHub Actions provisioner for Oracle Cloud Infrastructure `V
 
 - Reuses your existing VCN/subnet (either via `OCI_SUBNET_ID`, or resolved automatically from your existing instance via `OCI_SOURCE_INSTANCE_ID`).
 - Checks for an already-running or provisioning `VM.Standard.A1.Flex` (or matching `OCI_DISPLAY_NAME`) before launching so it stays idempotent and ignores your existing `VM.Standard.E2.1.Micro`.
-- Retries every ~45s (with jitter) for up to 7 minutes per scheduled GitHub Actions run (`3,13,23,33,43,53 * * * *`), backing off on `429 TooManyRequests` and failing fast on bad credentials/config.
+- Retries every ~45s (with jitter) for up to 55 minutes per run (`7,37 * * * *`, so coverage is effectively continuous), backing off on `429 TooManyRequests` and failing fast on bad credentials/config.
+- Rotates through a size ladder (`OCI_SIZE_LADDER`, default `1x6,1x4`) across every availability domain, because OCI grants capacity per request size.
+- Always reports the outcome: a green run that did not provision emits an explicit `::warning::` annotation and a step-summary line, so "no capacity yet" is never indistinguishable from a dead workflow.
 - Exits `0` when capacity is still unavailable so scheduled runs don't spam workflow failure emails.
 - Opens a GitHub Issue with the instance OCID and IP addresses once provisioned, then automatically disables the workflow.
 
@@ -33,10 +35,23 @@ Optional **Variables** (defaults match `1 OCPU`, `6 GB RAM`, `50 GB boot volume`
 - `OCI_REGION` (`ap-mumbai-1`)
 - `OCI_DISPLAY_NAME` (`oci-arm-mumbai`)
 - `OCI_OCPUS` (`1`), `OCI_MEMORY_GB` (`6`), `OCI_BOOT_VOLUME_GB` (`50`)
+- `OCI_SIZE_LADDER` (`1x6,1x4`) — ordered `<ocpus>x<memory_gb>` fallbacks tried in rotation over every availability domain; the first entry wins over `OCI_OCPUS`/`OCI_MEMORY_GB`
 - `OCI_OS` (`Canonical Ubuntu`), `OCI_OS_VERSION` (`20.04`), or `OCI_IMAGE_ID` (explicit OCID)
-- `RETRY_INTERVAL_SECONDS` (`45`), `MAX_RUN_SECONDS` (`420`)
+- `RETRY_INTERVAL_SECONDS` (`45`), `MAX_RUN_SECONDS` (`3300`), `MAX_ATTEMPTS` (unset = retry until `MAX_RUN_SECONDS` is spent)
 
 > **Note on Ubuntu 20.04:** Ubuntu 20.04 reached standard EOL in May 2025. If OCI no longer lists `20.04` in `ap-mumbai-1` platform images, the first run will fail fast and print the available Ubuntu versions in your region so you can set `OCI_OS_VERSION` (e.g. `22.04` or `24.04`) or `OCI_IMAGE_ID`.
+
+## Troubleshooting: "the workflow is green but nothing happens"
+
+The provisioner exits `0` when OCI still has no capacity (so scheduled runs don't spam
+failure emails), which means a green run does **not** prove anything was created. Check:
+
+1. The **run's step summary** (Actions → run → summary) shows `status=capacity_exhausted`.
+2. The run has a yellow **warning annotation**: `OCI A1.Flex not provisioned (capacity_exhausted)`.
+3. An issue only exists if something was actually provisioned.
+
+If no runs exist at all for the `schedule` event, GitHub is not firing the cron (delays and
+drops happen; schedules are also disabled after 60 days of repository inactivity).
 
 ## Local Usage & Tests
 

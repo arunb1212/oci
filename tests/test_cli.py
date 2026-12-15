@@ -90,3 +90,37 @@ def test_cli_returns_nonzero_on_config_or_provisioner_error(tmp_path: Path):
         provisioner_factory=lambda cfg: FailingProvisioner(),
     )
     assert exit_code == 1
+
+
+def test_cli_emits_warning_annotation_when_capacity_exhausted(tmp_path: Path, capsys):
+    gh_out = tmp_path / "github_output.txt"
+    gh_sum = tmp_path / "github_summary.md"
+
+    class FakeProvisioner:
+        def run(self):
+            return ProvisionResult(status="capacity_exhausted", attempts=73, message="No capacity")
+
+    assert main(
+        environ=_base_env(gh_out, gh_sum),
+        provisioner_factory=lambda cfg: FakeProvisioner(),
+    ) == 0
+
+    stdout = capsys.readouterr().out
+    assert "::warning title=OCI A1.Flex not provisioned (capacity_exhausted)::No capacity" in stdout
+    assert "No instance was created in this run" in gh_sum.read_text()
+
+
+def test_cli_emits_error_annotation_on_provisioner_error(tmp_path: Path, capsys):
+    gh_out = tmp_path / "github_output.txt"
+    gh_sum = tmp_path / "github_summary.md"
+
+    class FailingProvisioner:
+        def run(self):
+            raise ProvisionerError("401 NotAuthenticated")
+
+    assert main(
+        environ=_base_env(gh_out, gh_sum),
+        provisioner_factory=lambda cfg: FailingProvisioner(),
+    ) == 1
+
+    assert "::error title=OCI A1.Flex provisioner failed::401 NotAuthenticated" in capsys.readouterr().out
