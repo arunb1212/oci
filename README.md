@@ -6,7 +6,8 @@ Automated Python + GitHub Actions provisioner for Oracle Cloud Infrastructure `V
 
 - Reuses your existing VCN/subnet (either via `OCI_SUBNET_ID`, or resolved automatically from your existing instance via `OCI_SOURCE_INSTANCE_ID`).
 - Checks for an already-running or provisioning `VM.Standard.A1.Flex` (or matching `OCI_DISPLAY_NAME`) before launching so it stays idempotent and ignores your existing `VM.Standard.E2.1.Micro`.
-- Retries every ~45s (with jitter) for up to 55 minutes per run (`7,37 * * * *`, so coverage is effectively continuous), backing off on `429 TooManyRequests` and failing fast on bad credentials/config.
+- Retries every ~45s (with jitter) for up to 5.5 hours per run (roughly 440 attempts), backing off on `429 TooManyRequests` and failing fast on bad credentials/config.
+- When a run's time budget is spent it **dispatches its own successor**, so hunting continues without gaps. The `schedule` trigger is kept only as a backup — it has never fired for this repository, so nothing depends on it.
 - Rotates through a size ladder (`OCI_SIZE_LADDER`, default `1x6,1x4`) across every availability domain, because OCI grants capacity per request size.
 - Always reports the outcome: a green run that did not provision emits an explicit `::warning::` annotation and a step-summary line, so "no capacity yet" is never indistinguishable from a dead workflow.
 - Exits `0` when capacity is still unavailable so scheduled runs don't spam workflow failure emails.
@@ -37,7 +38,8 @@ Optional **Variables** (defaults match `1 OCPU`, `6 GB RAM`, `50 GB boot volume`
 - `OCI_OCPUS` (`1`), `OCI_MEMORY_GB` (`6`), `OCI_BOOT_VOLUME_GB` (`50`)
 - `OCI_SIZE_LADDER` (`1x6,1x4`) — ordered `<ocpus>x<memory_gb>` fallbacks tried in rotation over every availability domain; the first entry wins over `OCI_OCPUS`/`OCI_MEMORY_GB`
 - `OCI_OS` (`Canonical Ubuntu`), `OCI_OS_VERSION` (`20.04`), or `OCI_IMAGE_ID` (explicit OCID)
-- `RETRY_INTERVAL_SECONDS` (`45`), `MAX_RUN_SECONDS` (`3300`), `MAX_ATTEMPTS` (unset = retry until `MAX_RUN_SECONDS` is spent)
+- `RETRY_INTERVAL_SECONDS` (`45`), `MAX_RUN_SECONDS` (`19800` = 5.5h, must stay below the job's `timeout-minutes: 355`), `MAX_ATTEMPTS` (unset = retry until `MAX_RUN_SECONDS` is spent)
+- `MAX_CHAIN` (`500`) — safety cap on how many runs the auto-dispatch chain may create before it stops itself
 
 > **Note on Ubuntu 20.04:** Ubuntu 20.04 reached standard EOL in May 2025. If OCI no longer lists `20.04` in `ap-mumbai-1` platform images, the first run will fail fast and print the available Ubuntu versions in your region so you can set `OCI_OS_VERSION` (e.g. `22.04` or `24.04`) or `OCI_IMAGE_ID`.
 
@@ -52,6 +54,22 @@ failure emails), which means a green run does **not** prove anything was created
 
 If no runs exist at all for the `schedule` event, GitHub is not firing the cron (delays and
 drops happen; schedules are also disabled after 60 days of repository inactivity).
+
+## Troubleshooting: "the run just stops after a while"
+
+That is the retry budget ending, not a crash. `MAX_RUN_SECONDS` (`19800`) expires, the CLI
+exits `0`, and the final step dispatches the next run. The chain only stops when:
+
+- an instance was provisioned (the notify step creates an issue and disables the workflow),
+- the provision step *failed* (bad config/credentials) — it will not loop on an error, or
+- `MAX_CHAIN` auto-dispatched runs have been created.
+
+Raise `MAX_RUN_SECONDS` only together with `timeout-minutes` in the workflow; GitHub caps a
+job at 360 minutes, so `19800` / `355` is about the practical maximum per run.
+
+If the final step logs `Could not auto-dispatch the next run`, the workflow token could not
+trigger workflows: add a fine-grained PAT with *Actions: write* as the `GH_PAT` repository
+secret (it is preferred over `GITHUB_TOKEN` automatically when present).
 
 ## Local Usage & Tests
 

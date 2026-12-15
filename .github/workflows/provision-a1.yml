@@ -2,9 +2,15 @@ name: Provision OCI A1.Flex (Mumbai)
 
 on:
   schedule:
-    # Twice an hour; each run retries for ~55 minutes, so coverage is effectively continuous.
+    # Backup only. Scheduled triggers have never fired for this repo, so the job below
+    # re-dispatches itself when it runs out of time instead of relying on cron.
     - cron: "7,37 * * * *"
   workflow_dispatch:
+    inputs:
+      chain:
+        description: "Internal: number of auto-dispatched runs before this one (leave at 0)"
+        required: false
+        default: "0"
 
 concurrency:
   group: oci-provision-a1
@@ -18,8 +24,9 @@ permissions:
 jobs:
   provision:
     runs-on: ubuntu-latest
-    # Must stay above MAX_RUN_SECONDS below, otherwise the job is killed mid-retry.
-    timeout-minutes: 60
+    # GitHub hard-caps a job at 360 min. Must stay above MAX_RUN_SECONDS below,
+    # otherwise the job is killed mid-retry instead of handing off cleanly.
+    timeout-minutes: 355
 
     steps:
       - name: Checkout repository
@@ -60,7 +67,8 @@ jobs:
           OCI_OS_VERSION: ${{ vars.OCI_OS_VERSION || '20.04' }}
           OCI_IMAGE_ID: ${{ vars.OCI_IMAGE_ID }}
           RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS || '45' }}
-          MAX_RUN_SECONDS: ${{ vars.MAX_RUN_SECONDS || '3300' }}
+          # 19800s = 5.5h of retries per run, just under the 355 min job cap.
+          MAX_RUN_SECONDS: ${{ vars.MAX_RUN_SECONDS || '19800' }}
           # Empty = retry until the run's time budget is spent.
           MAX_ATTEMPTS: ${{ vars.MAX_ATTEMPTS }}
         run: python -m oci_a1_provisioner
@@ -99,3 +107,26 @@ jobs:
             --title "OCI VM.Standard.A1.Flex provisioned: $DISPLAY_NAME" \
             --body "$BODY"
           gh workflow disable provision-a1.yml --repo "$GITHUB_REPOSITORY"
+
+      - name: Keep hunting by dispatching the next run
+        # Only when the provisioner ran to completion without creating anything:
+        # a config/auth failure (exit 1) must stay visible instead of looping.
+        if: steps.provision.outcome == 'success' && steps.provision.outputs.provisioned != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CHAIN: ${{ inputs.chain || '0' }}
+          MAX_CHAIN: ${{ vars.MAX_CHAIN || '500' }}
+        run: |
+          NEXT=$((CHAIN + 1))
+          if [ "$NEXT" -gt "$MAX_CHAIN" ]; then
+            echo "::warning::Auto-dispatch chain limit ($MAX_CHAIN) reached; stopping instead of looping forever."
+            exit 0
+          fi
+          if gh workflow run provision-a1.yml \
+               --repo "$GITHUB_REPOSITORY" \
+               --ref "$GITHUB_REF_NAME" \
+               -f chain="$NEXT"; then
+            echo "Dispatched next run (chain depth $NEXT)."
+          else
+            echo "::warning::Could not auto-dispatch the next run; will rely on the scheduled trigger instead."
+          fi
